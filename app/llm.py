@@ -18,13 +18,21 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 # Model bazlı geçici bekleme süreleri (model_adı -> unix_timestamp)
-# 429 (kota) alan model 2 saat, 503 (yoğunluk) alan model 15 dakika dinlendirilir.
+# 429 (kota) alan model 2 saat, 503 (yoğunluk) alan model 15 dakika, 404 alan model 24 saat dinlendirilir.
 _cooldown_until: dict[str, float] = {}
+
+
+class AllModelsUnavailableError(RuntimeError):
+    """Zincirdeki tüm Gemini modelleri kota/yoğunluk/hata nedeniyle geçici olarak kullanılamadığında fırlatılır."""
 
 
 @lru_cache
 def client() -> genai.Client:
-    return genai.Client(api_key=env("GEMINI_API_KEY"))
+    # preview ve -latest modelleri yalnızca v1beta uç noktasında bulunduğu için sürümü açıkça sabitliyoruz
+    return genai.Client(
+        api_key=env("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
 
 
 def _candidate_models() -> list[str]:
@@ -72,10 +80,15 @@ def generate_structured(
         except Exception as e:  # noqa: BLE001
             last_err = e
             msg = str(e)
-            if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "404" in msg or "NOT_FOUND" in msg:
+            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
                 log.info("Gemini %s kotası doldu (2 saat dinlendiriliyor), yedek modele geçiliyor...", model_name)
                 usage.record(model_name, "quota")
                 _cooldown_until[model_name] = time.time() + 7200
+                continue
+            if "404" in msg or "NOT_FOUND" in msg:
+                log.warning("Gemini %s modeli bulunamadı (404 — 24 saat dinlendiriliyor), yedek modele geçiliyor...", model_name)
+                usage.record(model_name, "error")
+                _cooldown_until[model_name] = time.time() + 86400
                 continue
             if "503" in msg or "UNAVAILABLE" in msg:
                 log.info("Gemini %s şu an yoğun (15 dk dinlendiriliyor), yedek modele geçiliyor...", model_name)
@@ -87,4 +100,4 @@ def generate_structured(
                 continue
             usage.record(model_name, "error")
             raise
-    raise last_err  # type: ignore[misc]
+    raise AllModelsUnavailableError(f"Tüm Gemini modelleri geçici olarak kullanılamıyor: {last_err}")

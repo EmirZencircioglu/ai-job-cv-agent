@@ -14,6 +14,7 @@ from app.bot import JobCard, load_state, min_score, save_state, send_job
 from app.collector import collect
 from app.config import settings
 from app.cv_parser import load_profile
+from app.llm import AllModelsUnavailableError
 from app.matcher import score_job, score_jobs_batch
 from app.progress import ProgressFn, noop
 
@@ -68,8 +69,10 @@ def _score_new(on_issue: ProgressFn = noop) -> None:
         except Exception as e:  # noqa: BLE001
             log.warning("Toplu puanlama hatası: %s", e)
             msg_str = str(e)
-            if "429" in msg_str or "RESOURCE_EXHAUSTED" in msg_str or "503" in msg_str or "UNAVAILABLE" in msg_str:
-                msg = "⚠️ Tüm Gemini modelleri şu an kota/yoğunluk sınırında; kalan ilanlar sonraki saat puanlanacak."
+            if isinstance(e, AllModelsUnavailableError) or any(
+                k in msg_str for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE")
+            ):
+                msg = "⚠️ Tüm Gemini modelleri şu an kota/yoğunluk sınırında; kalan ilanlar sonraki turda puanlanacak."
                 log.warning(msg)
                 on_issue(msg)
                 break
