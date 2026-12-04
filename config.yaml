@@ -4,14 +4,32 @@
 
 gemini:
   model: "gemini-4-hydrogen"
+  # İlan puanlama için hızlı / yüksek kotalı havuz (fast)
+  scoring_models:
+    - "gemini-3.5-flash-lite"
+    - "gemini-3.1-flash-lite"
+    - "gemini-3-flash-preview"
+    - "gemini-3.1-flash-lite-preview"
+    - "gemma-4-26b-a4b-it"
+    - "gemma-4-31b-it"
+    - "gemini-3.8-flash"
+    - "gemini-3.6-flash"
+    - "gemini-4-hydrogen"
+  # CV uyarlama için yüksek yazım kaliteli havuz (quality)
+  tailoring_models:
+    - "gemini-4-hydrogen"
+    - "gemini-3.8-flash"
+    - "gemini-3.6-flash"
+    - "gemini-3-flash-preview"
+    - "gemini-3.5-flash-lite"
+    - "gemma-4-26b-a4b-it"
   fallback_models:
     - "gemini-3.8-flash"
     - "gemini-3.6-flash"
     - "gemini-3-flash-preview"
     - "gemini-3.5-flash-lite"
     - "gemini-3.1-flash-lite"
-    - "gemini-3.1-flash-lite-preview"
-    - "gemini-flash-lite-latest"
+    - "gemma-4-26b-a4b-it"
     # Not: gemini-4-argon, gemini-4-carbon, gemini-3.1-pro-preview ve gemini-omni-*
     # modelleri ücretsiz planda (Free Tier) limit: 0 döndürdüğü için zincire eklenmedi.
 
@@ -37,6 +55,64 @@ search:
     durations_months: [3, 6, 9]
     project_based: true
     part_time_ok: true             # Uzun dönem stajlar genelde yarı zamanlı
+
+  # Başlık veya açıklamada bunlardan en az biri (veya CV becerilerinden biri) geçmeyen ilanlar
+  # Gemini'ye gönderilmeden yerel olarak elenir (sıfır kota tüketimi)
+  include_keywords:
+    # Finans / Yatırım / Hazine / Bankacılık (TR + EN)
+    - "finans"
+    - "finance"
+    - "financial"
+    - "yatırım"
+    - "investment"
+    - "portföy"
+    - "portfolio"
+    - "hazine"
+    - "treasury"
+    - "banka"
+    - "banking"
+    - "sermaye"
+    - "capital"
+    - "borsa"
+    - "equity"
+    - "kredi"
+    - "credit"
+    - "risk"
+    - "denetim"
+    - "audit"
+    - "muhasebe"
+    - "accounting"
+    - "bütçe"
+    - "budget"
+    - "ekonomi"
+    - "economics"
+    - "iktisat"
+    - "fintech"
+    - "yatırımcı ilişkileri"
+    - "investor relations"
+    # Veri / Analitik / AI / Teknoloji (TR + EN)
+    - "veri"
+    - "data"
+    - "analist"
+    - "analyst"
+    - "analiz"
+    - "analytics"
+    - "analysis"
+    - "iş zekası"
+    - "business intelligence"
+    - "bi"
+    - "power bi"
+    - "tableau"
+    - "raporlama"
+    - "reporting"
+    - "sql"
+    - "python"
+    - "excel"
+    - "yapay zeka"
+    - "artificial intelligence"
+    - "ai"
+    - "rag"
+    - "llm"
 
   # Bu kelimeleri içeren ilanlar LLM'e gitmeden elenir (kota tasarrufu)
   exclude_keywords:

@@ -53,14 +53,14 @@ def _card(row: dict, m: dict) -> JobCard:
 
 
 def _score_new(on_issue: ProgressFn = noop) -> None:
-    """'new' durumundaki ilanları 6'lı paketler halinde topluca puanlar (kota tüketimini %85 azaltır)."""
+    """'new' durumundaki ilanları 15'li paketler halinde topluca puanlar."""
     profile = load_profile()
     threshold = min_score()
     pending = storage.by_status("new")
     if not pending:
         return
 
-    batch_size = 6
+    batch_size = 15
     on_issue(f"🧠 {len(pending)} yeni ilan toplu paket halinde Gemini ile puanlanıyor...")
     for i in range(0, len(pending), batch_size):
         chunk = pending[i : i + batch_size]

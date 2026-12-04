@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from functools import lru_cache
 from typing import TypeVar
@@ -35,11 +36,30 @@ def client() -> genai.Client:
     )
 
 
-def _candidate_models() -> list[str]:
+def _parse_retry_delay_seconds(msg: str) -> float:
+    """Google 429 yanıtındaki retryDelay / 'retry in XhYmZs' süresini saniyeye çevirir ([300, 43200] sn)."""
+    m_json = re.search(r'retryDelay["\'\s:]+(\d+(?:\.\d+)?)s', msg)
+    if m_json:
+        return min(max(float(m_json.group(1)), 300.0), 43200.0)
+    m_human = re.search(r"retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?", msg, re.I)
+    if m_human and any(m_human.groups()):
+        h = float(m_human.group(1) or 0)
+        m = float(m_human.group(2) or 0)
+        s = float(m_human.group(3) or 0)
+        return min(max(h * 3600 + m * 60 + s, 300.0), 43200.0)
+    return 7200.0
+
+
+def _candidate_models(tier: str = "default") -> list[str]:
     cfg = settings()["gemini"]
-    primary = cfg["model"]
-    fallbacks = cfg.get("fallback_models", [])
-    all_models = [primary, *[m for m in fallbacks if m != primary]]
+    default_chain = [cfg["model"], *cfg.get("fallback_models", [])]
+    if tier == "fast":
+        raw = cfg.get("scoring_models") or default_chain
+    elif tier == "quality":
+        raw = cfg.get("tailoring_models") or default_chain
+    else:
+        raw = default_chain
+    all_models = list(dict.fromkeys(raw))
     now = time.time()
     # Önce bekleme süresi (cooldown) olmayan modelleri dene
     active = [m for m in all_models if _cooldown_until.get(m, 0) <= now]
@@ -54,13 +74,14 @@ def generate_structured(
     schema: type[T],
     system: str | None = None,
     on_issue: ProgressFn = noop,
+    tier: str = "default",
 ) -> T:
-    """Gemini'den verilen Pydantic şemasına uygun JSON yanıt alır.
-    Bir model 429 (kota) veya 503 (yoğunluk) verirse Telegram'ı mesaj yağmuruna tutmadan
-    sessizce sıradaki çalışan yedek modele geçer ve sorunlu modeli dinlenmeye alır.
+    """Gemini/Gemma'dan verilen Pydantic şemasına uygun JSON yanıt alır.
+    Görev türüne göre (fast / quality) model havuzu seçer, kota (429) veya yoğunluk (503) durumunda
+    sessizce sıradaki modele geçer ve Google'ın retryDelay süresine göre dinlendirir.
     """
     last_err: Exception | None = None
-    for model_name in _candidate_models():
+    for model_name in _candidate_models(tier):
         try:
             response = client().models.generate_content(
                 model=model_name,
@@ -81,9 +102,10 @@ def generate_structured(
             last_err = e
             msg = str(e)
             if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
-                log.info("Gemini %s kotası doldu (2 saat dinlendiriliyor), yedek modele geçiliyor...", model_name)
+                wait_s = _parse_retry_delay_seconds(msg)
+                log.info("Gemini %s kotası doldu (%d dk dinlendiriliyor), yedek modele geçiliyor...", model_name, round(wait_s / 60))
                 usage.record(model_name, "quota")
-                _cooldown_until[model_name] = time.time() + 7200
+                _cooldown_until[model_name] = time.time() + wait_s
                 continue
             if "404" in msg or "NOT_FOUND" in msg:
                 log.warning("Gemini %s modeli bulunamadı (404 — 24 saat dinlendiriliyor), yedek modele geçiliyor...", model_name)

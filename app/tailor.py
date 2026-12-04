@@ -73,4 +73,5 @@ def tailor_cv(profile: CVProfile, job: dict, on_issue: ProgressFn = noop) -> Tai
         schema=TailoredCV,
         system=SYSTEM,
         on_issue=on_issue,
+        tier="quality",
     )

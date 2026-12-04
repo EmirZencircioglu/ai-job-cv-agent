@@ -331,10 +331,13 @@ async def cmd_modeller(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     from app import usage
 
     cfg = settings()["gemini"]
-    chain = [cfg["model"], *cfg.get("fallback_models", [])]
-    header = "🤖 <b>Aktif Model Zinciri (Sırasıyla):</b>\n" + "\n".join(
-        f"{i}. <code>{m}</code>" + (" <i>(Ana Model)</i>" if i == 1 else " <i>(Yedek)</i>")
-        for i, m in enumerate(chain, 1)
+    fast_chain = cfg.get("scoring_models") or [cfg["model"], *cfg.get("fallback_models", [])]
+    quality_chain = cfg.get("tailoring_models") or [cfg["model"], *cfg.get("fallback_models", [])]
+    fast_txt = "\n".join(f"{i}. <code>{m}</code>" for i, m in enumerate(fast_chain, 1))
+    qual_txt = "\n".join(f"{i}. <code>{m}</code>" for i, m in enumerate(quality_chain, 1))
+    header = (
+        f"⚡ <b>İlan Puanlama Zinciri (fast):</b>\n{fast_txt}\n\n"
+        f"✍️ <b>CV Uyarlama Zinciri (quality):</b>\n{qual_txt}"
     )
     await update.message.reply_html(header + "\n\n" + usage.summary_text())
 

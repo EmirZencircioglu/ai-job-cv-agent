@@ -72,18 +72,19 @@ def score_job(profile: CVProfile, job: dict, on_issue: ProgressFn = noop) -> Mat
     extra = job.get("extra") or "{}"
     job_text = (
         f"BAŞLIK: {job['title']}\nŞİRKET: {job['company']}\nKONUM: {job['location']}\n"
-        f"EK BİLGİ: {extra}\n\nAÇIKLAMA:\n{(job.get('description') or '')[:5000]}"
+        f"EK BİLGİ: {extra}\n\nAÇIKLAMA:\n{(job.get('description') or '')[:2500]}"
     )
     return generate_structured(
         contents=[f"ADAY PROFİLİ:\n{_profile_summary(profile)}\n\nİLAN:\n{job_text}"],
         schema=MatchResult,
         system=SYSTEM.format(prefs=_prefs_text()),
         on_issue=on_issue,
+        tier="fast",
     )
 
 
 def score_jobs_batch(profile: CVProfile, jobs: list[dict], on_issue: ProgressFn = noop) -> dict[str, MatchResult]:
-    """Birden fazla ilanı TEK Gemini API isteğinde puanlar (kota tüketimini %85+ azaltır)."""
+    """Birden fazla ilanı TEK Gemini API isteğinde puanlar (kota tüketimini azaltır)."""
     if not jobs:
         return {}
     if len(jobs) == 1:
@@ -96,7 +97,7 @@ def score_jobs_batch(profile: CVProfile, jobs: list[dict], on_issue: ProgressFn 
         blocks.append(
             f"=== İLAN ID: {j['id']} ===\n"
             f"BAŞLIK: {j['title']}\nŞİRKET: {j['company']}\nKONUM: {j['location']}\n"
-            f"EK BİLGİ: {extra}\nAÇIKLAMA:\n{(j.get('description') or '')[:2500]}"
+            f"EK BİLGİ: {extra}\nAÇIKLAMA:\n{(j.get('description') or '')[:1200]}"
         )
     prompt = (
         f"ADAY PROFİLİ:\n{_profile_summary(profile)}\n\n"
@@ -108,5 +109,6 @@ def score_jobs_batch(profile: CVProfile, jobs: list[dict], on_issue: ProgressFn 
         schema=BatchMatchResult,
         system=SYSTEM.format(prefs=_prefs_text()),
         on_issue=on_issue,
+        tier="fast",
     )
     return {item.job_id: item for item in res.results}

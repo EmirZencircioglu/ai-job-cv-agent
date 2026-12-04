@@ -5,12 +5,13 @@ Kullanım (test):
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from itertools import zip_longest
 
 from app import storage
-from app.config import settings
+from app.config import path, settings
 from app.models import Job, http_client, polite_sleep
 from app.progress import ProgressFn, noop
 from app.sources import gmail_alerts, kariyernet, linkedin
@@ -19,11 +20,59 @@ log = logging.getLogger(__name__)
 
 INTERN_RE = re.compile(r"staj|intern|trainee|we plus|genç yetenek|young talent|öğrenci|student", re.I)
 LOCATION_OK = ("istanbul", "turkiye", "turkey", "remote", "uzaktan")
+_GENERIC_ROLE_WORDS = {
+    "stajyer", "stajyeri", "stajyerlik", "staj", "intern", "internship", "interns",
+    "uzun", "donem", "long", "term", "proje", "bazli", "project", "based",
+    "ogrenci", "student", "yonetim", "yonetimi", "management",
+}
+_TR_FOLD = str.maketrans({"İ": "i", "I": "i", "ı": "i", "Ü": "u", "ü": "u", "Ö": "o", "ö": "o", "Ş": "s", "ş": "s", "Ğ": "g", "ğ": "g", "Ç": "c", "ç": "c"})
 
 
 def _norm(s: str) -> str:
-    """Türkçe büyük harfleri doğru küçült ('İ'.lower() Python'da 'i̇' olur)."""
-    return s.replace("İ", "i").replace("I", "ı").lower().replace("ı", "i").replace("ü", "u")
+    """Türkçe karakterleri sadeleştirip küçük harfe çevirir."""
+    return (s or "").translate(_TR_FOLD).lower()
+
+
+def _build_relevance_terms(cfg: dict) -> list[str]:
+    """config.yaml include_keywords ve data/profile.json CV becerilerinden yerel eşleşme listesi üretir."""
+    raw_terms: list[str] = list(cfg["search"].get("include_keywords", []))
+    prof_path = path("profile_json")
+    if prof_path.exists():
+        try:
+            prof = json.loads(prof_path.read_text(encoding="utf-8"))
+            raw_terms.extend(prof.get("technical_skills", []))
+            raw_terms.extend(prof.get("finance_skills", []))
+            for role in prof.get("target_roles", []):
+                role_tokens = [tok for tok in re.split(r"[^a-z0-9]+", _norm(role)) if len(tok) >= 2 and tok not in _GENERIC_ROLE_WORDS]
+                raw_terms.extend(role_tokens)
+                if role_tokens:
+                    raw_terms.append(" ".join(role_tokens))
+        except Exception as e:  # noqa: BLE001
+            log.debug("Profil ön filtre terimleri okunamadı: %s", e)
+
+    seen: set[str] = set()
+    terms: list[str] = []
+    for item in raw_terms:
+        t = _norm(str(item)).strip()
+        if len(t) >= 2 and t not in _GENERIC_ROLE_WORDS and t not in seen:
+            seen.add(t)
+            terms.append(t)
+    return terms
+
+
+def _matches_cv_domain(job: Job, terms: list[str]) -> bool:
+    """Başlık, açıklama veya ek bilgilerde CV/alan terimlerinden en az birinin geçip geçmediğini kontrol eder."""
+    if not terms:
+        return True
+    extra_txt = " ".join(str(v) for v in (job.extra or {}).values())
+    haystack = _norm(f"{job.title} {job.description} {extra_txt}")
+    for t in terms:
+        if len(t) <= 4:
+            if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", haystack):
+                return True
+        elif t in haystack:
+            return True
+    return False
 
 
 def _prefilter(job: Job, excludes: list[str]) -> bool:
@@ -84,6 +133,7 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
         result = []
         failures: dict[str, int] = {}
         skipped_sources: set[str] = set()
+        relevance_terms = _build_relevance_terms(cfg)
         for job in mixed:
             if failures.get(job.source, 0) >= 2:
                 if job.source not in skipped_sources:
@@ -99,6 +149,16 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
             failures[job.source] = 0
             # E-postadan gelen ilanlar başlık bilgisi şimdi geldiği için tekrar filtrelenir
             if not job.title or not _prefilter(job, s["exclude_keywords"]) or storage.is_seen(job):
+                continue
+            if not _matches_cv_domain(job, relevance_terms):
+                storage.add(job)
+                storage.set_match(
+                    job.id,
+                    0,
+                    {"score": 0, "is_internship": False, "reason": "Yerel CV/alan ön filtresinden geçmedi (Gemini kotası harcanmadı)."},
+                    "below",
+                )
+                log.info("Yerel ön filtre elendi (kota harcanmadı): %s — %s", job.title, job.company)
                 continue
             storage.add(job)
             result.append(job)
