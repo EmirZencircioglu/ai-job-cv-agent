@@ -11,6 +11,7 @@ from email.header import decode_header, make_header
 
 import certifi
 import httpx
+from bs4 import BeautifulSoup
 
 from app.config import env
 from app.models import Job
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 
 SENDERS = ["linkedin.com", "kariyer.net"]
 LINK_RE = re.compile(r"https?://[^\s\"'<>]+")
+_GENERIC_ANCHOR_TEXTS = {"view job", "apply", "apply now", "ilana git", "başvur", "incele", "see more", "see job"}
 
 
 def _body(msg: email.message.Message) -> str:
@@ -31,6 +33,68 @@ def _body(msg: email.message.Message) -> str:
             if payload:
                 out.append(payload.decode(p.get_content_charset() or "utf-8", errors="ignore"))
     return "\n".join(out)
+
+
+def _extract_linkedin_jobs_from_html(body: str) -> dict[str, Job]:
+    """LinkedIn iş alarmı e-postasından ilan ID'siyle birlikte başlık, şirket ve konum bilgisini de çıkarır."""
+    jobs: dict[str, Job] = {}
+    soup = BeautifulSoup(body, "html.parser")
+    for a in soup.find_all("a", href=True):
+        m = re.search(r"linkedin\.com/(?:comm/)?jobs/view/(\d+)", a["href"])
+        if not m:
+            continue
+        jid = m.group(1)
+        cand_title = a.get_text(" ", strip=True)
+        if cand_title.lower() in _GENERIC_ANCHOR_TEXTS or len(cand_title) < 3:
+            cand_title = ""
+
+        company, location = "LinkedIn Alarmı", "Istanbul, Turkey"
+        container = a.find_parent(["td", "div", "li", "tr"])
+        if container:
+            lines = [ln.strip() for ln in container.get_text("\n", strip=True).splitlines() if ln.strip()]
+            # Başlıktan sonraki satırlarda şirket ve konum bilgisini yakala
+            after = lines
+            if cand_title:
+                for idx, ln in enumerate(lines):
+                    if cand_title in ln:
+                        after = lines[idx + 1 :]
+                        break
+            filtered = [ln for ln in after if ln.lower() not in _GENERIC_ANCHOR_TEXTS and "http" not in ln.lower()]
+            if filtered:
+                company = filtered[0][:120]
+            if len(filtered) >= 2:
+                location = filtered[1][:120]
+
+        existing = jobs.get(f"li{jid}")
+        if existing and existing.title and not cand_title:
+            continue
+
+        jobs[f"li{jid}"] = Job(
+            source="LinkedIn",
+            native_id=jid,
+            title=cand_title,
+            company=company,
+            location=location,
+            url=f"https://www.linkedin.com/jobs/view/{jid}",
+            description=f"{cand_title} — {company} ({location})" if cand_title else "",
+            posted="E-posta alarmı",
+            extra={"Yayınlanma": "E-posta alarmı"},
+        )
+
+    for jid in set(re.findall(r"linkedin\.com/(?:comm/)?jobs/view/(\d+)", body)):
+        key = f"li{jid}"
+        if key not in jobs:
+            jobs[key] = Job(
+                source="LinkedIn",
+                native_id=jid,
+                title="",
+                company="",
+                location="",
+                url=f"https://www.linkedin.com/jobs/view/{jid}",
+                posted="E-posta alarmı",
+                extra={"Yayınlanma": "E-posta alarmı"},
+            )
+    return jobs
 
 
 def fetch(client: httpx.Client, lookback_days: int) -> list[Job]:
@@ -63,9 +127,7 @@ def fetch(client: httpx.Client, lookback_days: int) -> list[Job]:
                 links = set(LINK_RE.findall(body))
 
                 if "linkedin" in sender:
-                    for jid in set(re.findall(r"linkedin\.com/(?:comm/)?jobs/view/(\d+)", body)):
-                        jobs[f"li{jid}"] = Job("LinkedIn", jid, "", "", "",
-                                               f"https://www.linkedin.com/jobs/view/{jid}")
+                    jobs.update(_extract_linkedin_jobs_from_html(body))
                 else:
                     resolved = 0
                     for link in links:

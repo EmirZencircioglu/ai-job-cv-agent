@@ -1,14 +1,18 @@
-"""LinkedIn çok kanallı (429 hız sınırına takılmayan, son 3 gün & anlık yeni ilan odaklı) arama modülü.
+"""LinkedIn çok kanallı (429 hız sınırı korumalı, round-robin + devre kesicili, son 3 gün odaklı) arama modülü.
 
-Kullanılan 3 alternatif kanal:
-1. Ana SSR Arama Sayfası (`https://www.linkedin.com/jobs/search`) — En yeniden eskiye (`sortBy=DD`) sıralar ve kart üzerindeki yayın tarihini (`<time datetime>`) kontrol ederek 3 günden eski ilanları kesin olarak eler.
-2. Yedek Guest API (`https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search`) — 1. kanal başarısız olursa devreye girer.
-3. Arama Motoru Köprüsü (`site:linkedin.com/jobs/view`) — Doğrudan kanallar yanıt vermezse son günlerin indeksinden (`timelimit="w"`) taze ilanları bulur.
+Kullanılan kanallar:
+1. Ana SSR Web Arama (`https://www.linkedin.com/jobs/search`) ve TR SSR (`https://tr.linkedin.com/jobs/search`)
+2. Yedek Guest API (`https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search`)
+3. Çok Motorlu Arama Köprüsü (`ddgs`: auto / duckduckgo / yahoo / bing)
+
+Her turda tüm sorguları birden atmak yerine döngüsel (round-robin) sorgu çalıştırır ve 429/authwall alan kanalları
+dinlenmeye (cooldown) alarak paylaşımlı bulut IP'sinin engellenmesini önler.
 """
 from __future__ import annotations
 
 import logging
 import re
+import time
 import urllib.parse
 from datetime import date, datetime
 
@@ -21,15 +25,65 @@ from app.progress import ProgressFn, noop
 log = logging.getLogger(__name__)
 
 SSR_SEARCH_URL = "https://www.linkedin.com/jobs/search"
+TR_SSR_SEARCH_URL = "https://tr.linkedin.com/jobs/search"
 API_SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 WEB_DETAIL_URL = "https://tr.linkedin.com/jobs/view/{id}"
 API_DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{id}"
 
-OLD_SNIPPET_RE = re.compile(r"\b(\d+\s+(?:week|weeks|month|months|year|years|hafta|ay|yıl)\s+ago|[4-9]\s+days?\s+ago|[123]\d\s+days?\s+ago)\b", re.I)
+OLD_SNIPPET_RE = re.compile(
+    r"\b(\d+\s+(?:week|weeks|month|months|year|years|hafta|ay|yıl)\s+ago|[4-9]\s+days?\s+ago|[123]\d\s+days?\s+ago)\b",
+    re.I,
+)
+
+_query_cursor = 0
+_channel_cooldown: dict[str, float] = {}
+_last_issue_notified_at = 0.0
 
 
 def _text(el) -> str:
     return el.get_text(" ", strip=True) if el else ""
+
+
+def _browser_headers() -> dict[str, str]:
+    h = random_headers()
+    h.update(
+        {
+            "Referer": "https://www.google.com.tr/",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "cross-site",
+            "Upgrade-Insecure-Requests": "1",
+        }
+    )
+    return h
+
+
+def _is_cooling(channel: str) -> bool:
+    return time.time() < _channel_cooldown.get(channel, 0.0)
+
+
+def _set_cooldown(channel: str, resp: httpx.Response | None = None, default_sec: float = 3600.0) -> None:
+    wait_s = default_sec
+    if resp is not None:
+        ra = (resp.headers.get("Retry-After") or "").strip()
+        if ra.isdigit():
+            wait_s = min(max(float(ra), 1800.0), 7200.0)
+    _channel_cooldown[channel] = time.time() + wait_s
+    log.info("LinkedIn %s kanalı %.0f dk dinlenmeye alındı.", channel, wait_s / 60)
+
+
+def is_detail_cooling() -> bool:
+    return _is_cooling("DetailAPI") and _is_cooling("DetailWeb")
+
+
+def _is_blocked_response(resp: httpx.Response) -> bool:
+    if resp.status_code in (429, 999, 403):
+        return True
+    if "authwall" in str(resp.url).lower():
+        return True
+    if "base-card" not in resp.text and "authwall" in resp.text[:5000].lower():
+        return True
+    return False
 
 
 def _check_linkedin_date(dt_iso: str, human_text: str, max_days: int) -> tuple[bool, str]:
@@ -91,50 +145,70 @@ def _parse_cards(html_text: str, jobs: dict[str, Job], max_days: int) -> int:
 
 
 def _search_via_ddg(jobs: dict[str, Job], max_days: int) -> int:
-    """Doğrudan kanallar engellenirse arama motoru köprüsü üzerinden son günlerin LinkedIn staj ilanlarını bulur."""
+    """Doğrudan kanallar dinlenmedeyken çok motorlu arama köprüsünden son günlerin LinkedIn staj ilanlarını bulur."""
     from ddgs import DDGS
 
     queries = [
-        "site:linkedin.com/jobs/view (Finans OR Finance OR Yatırım OR Investment OR Portföy) (Stajyer OR Intern) Istanbul",
-        "site:linkedin.com/jobs/view (Data Analyst OR Veri Analizi OR Business Intelligence) (Stajyer OR Intern) Istanbul",
+        "site:linkedin.com/jobs/view Finans Stajyer Istanbul",
+        "site:linkedin.com/jobs/view Finance Intern Istanbul",
+        "site:linkedin.com/jobs/view Data Analyst Intern Istanbul",
+        "site:linkedin.com/jobs/view Investment Treasury Intern Istanbul",
     ]
+    backends = ("auto", "duckduckgo", "yahoo", "bing")
     added = 0
     for q in queries:
-        try:
-            for res in DDGS().text(q, region="tr-tr", timelimit="w", max_results=10, backend="yahoo"):
-                href = urllib.parse.unquote(res.get("href", ""))
-                m = re.search(r"linkedin\.com/jobs/view/[^\"<>?\s]*?(\d{8,12})", href)
-                if not m:
-                    continue
-                jid = m.group(1)
-                if jid in jobs:
-                    continue
-                raw_title = res.get("title", "")
-                snippet = res.get("body", "")
-                if OLD_SNIPPET_RE.search(snippet) or OLD_SNIPPET_RE.search(raw_title):
-                    continue
-                title, company = raw_title, "LinkedIn İlanı"
-                hm = re.match(r"^(.+?)\s+hiring\s+(.+?)(?:\s+in\s+|\s*\|\s*LinkedIn|$)", raw_title, re.I)
-                if hm:
-                    company, title = hm.group(1).strip(), hm.group(2).strip()
-                else:
-                    title = re.sub(r"\s*[-|]\s*LinkedIn.*$", "", raw_title, flags=re.I).strip()
-                jobs[jid] = Job(
-                    source="LinkedIn",
-                    native_id=jid,
-                    title=title,
-                    company=company,
-                    location="Istanbul, Turkey",
-                    url=f"https://www.linkedin.com/jobs/view/{jid}",
-                    description=snippet,
-                    posted=f"Son {max_days} gün içinde",
-                    extra={"Yayınlanma": f"Son {max_days} gün içinde"},
-                )
-                added += 1
-        except Exception as e:  # noqa: BLE001
-            log.debug("DDG LinkedIn yedek arama hatası: %s", e)
+        results = []
+        for backend in backends:
+            try:
+                results = DDGS().text(q, region="tr-tr", timelimit="w", max_results=10, backend=backend) or []
+                if results:
+                    break
+            except Exception as e:  # noqa: BLE001
+                log.debug("Arama köprüsü (%s / %s) hatası: %s", backend, q, e)
+                continue
+
+        for res in results:
+            href = urllib.parse.unquote(res.get("href", ""))
+            m = re.search(r"linkedin\.com/jobs/view/[^\"<>?\s]*?(\d{8,12})", href)
+            if not m:
+                continue
+            jid = m.group(1)
+            if jid in jobs:
+                continue
+            raw_title = res.get("title", "")
+            snippet = res.get("body", "")
+            if OLD_SNIPPET_RE.search(snippet) or OLD_SNIPPET_RE.search(raw_title):
+                continue
+            title, company = raw_title, "LinkedIn İlanı"
+            hm = re.match(r"^(.+?)\s+hiring\s+(.+?)(?:\s+in\s+|\s*\|\s*LinkedIn|$)", raw_title, re.I)
+            if hm:
+                company, title = hm.group(1).strip(), hm.group(2).strip()
+            else:
+                title = re.sub(r"\s*[-|]\s*LinkedIn.*$", "", raw_title, flags=re.I).strip()
+            jobs[jid] = Job(
+                source="LinkedIn",
+                native_id=jid,
+                title=title,
+                company=company,
+                location="Istanbul, Turkey",
+                url=f"https://www.linkedin.com/jobs/view/{jid}",
+                description=snippet,
+                posted=f"Son {max_days} gün içinde",
+                extra={"Yayınlanma": f"Son {max_days} gün içinde"},
+            )
+            added += 1
         polite_sleep(1.0, 2.0)
     return added
+
+
+def _next_query_slice(keywords: list[str], queries_per_run: int) -> list[str]:
+    global _query_cursor
+    if not keywords:
+        return []
+    count = min(max(int(queries_per_run), 1), len(keywords))
+    selected = [keywords[(_query_cursor + i) % len(keywords)] for i in range(count)]
+    _query_cursor = (_query_cursor + count) % len(keywords)
+    return selected
 
 
 def search(
@@ -143,28 +217,31 @@ def search(
     location: str,
     days: int,
     on_issue: ProgressFn = noop,
+    queries_per_run: int = 1,
 ) -> list[Job]:
+    global _last_issue_notified_at
     jobs: dict[str, Job] = {}
     any_direct_ok = False
+    selected_kws = _next_query_slice(keywords, queries_per_run)
 
-    # 1. Kanal: Ana SSR Web Arama Sayfası (sortBy=DD ile en yeni ilanlar en üstte, 3 gün filtreli)
-    # 2. Kanal: Eğer SSR 429/hata verirse otomatik Guest API'ye düşer
-    for kw in keywords:
+    for kw in selected_kws:
         params = {
             "keywords": kw,
             "location": location,
             "f_E": "1",                       # Deneyim seviyesi: Staj
             "f_TPR": f"r{days * 86400}",      # Son N gün (3 gün = r259200)
-            "sortBy": "DD",                   # En yeni yayınlanan ilanlar en üstte (Date Descending)
+            "sortBy": "DD",                   # En yeni yayınlanan ilanlar en üstte
             "position": "1",
             "pageNum": "0",
         }
         fetched = False
-        for endpoint_name, url in [("SSR", SSR_SEARCH_URL), ("GuestAPI", API_SEARCH_URL)]:
+        for endpoint_name, url in [("SSR", SSR_SEARCH_URL), ("TR_SSR", TR_SSR_SEARCH_URL), ("GuestAPI", API_SEARCH_URL)]:
+            if _is_cooling(endpoint_name):
+                continue
             try:
-                r = client.get(url, params=params, headers=random_headers())
-                if r.status_code == 429:
-                    log.info("LinkedIn %s 429 döndü, alternatif kanala geçiliyor...", endpoint_name)
+                r = client.get(url, params=params, headers=_browser_headers(), timeout=15.0)
+                if _is_blocked_response(r):
+                    _set_cooldown(endpoint_name, r, default_sec=3600.0)
                     continue
                 r.raise_for_status()
                 _parse_cards(r.text, jobs, max_days=days)
@@ -172,34 +249,43 @@ def search(
                 any_direct_ok = True
                 break
             except httpx.HTTPError as e:
+                resp = getattr(e, "response", None)
+                if resp is not None and getattr(resp, "status_code", 0) in (429, 999, 403):
+                    _set_cooldown(endpoint_name, resp, default_sec=3600.0)
                 log.debug("LinkedIn %s hatası (%s): %s", endpoint_name, kw, e)
                 continue
 
         if not fetched:
             log.info("LinkedIn doğrudan kanallar '%s' için yanıt vermedi.", kw)
-        polite_sleep(2.5, 4.5)
+        if len(selected_kws) > 1:
+            polite_sleep(2.5, 4.5)
 
-    # 3. Kanal: Yalnızca doğrudan kanallar engellendiyse arama motoru köprüsünü çalıştır (eski indeks karışmaması için)
+    # Doğrudan kanallar dinlenmedeyse / engellendiyse arama motoru köprüsünü çalıştır
     if not any_direct_ok:
         ddg_added = _search_via_ddg(jobs, max_days=days)
         if ddg_added:
             log.info("Arama motoru köprüsünden %d yeni LinkedIn ilanı bulundu", ddg_added)
 
     if not jobs and not any_direct_ok:
-        on_issue("⚠️ LinkedIn tüm kanallarda hız sınırına takıldı; sonraki saat tekrar denenecek.")
+        now = time.time()
+        if now - _last_issue_notified_at >= 7200:
+            _last_issue_notified_at = now
+            on_issue("⚠️ LinkedIn tüm kanallarda hız sınırına takıldı; soğuma sonrası tekrar denenecek.")
 
-    log.info("LinkedIn (son %d gün): toplam %d taze ilan bulundu", days, len(jobs))
+    log.info("LinkedIn (son %d gün, %d sorgu): toplam %d taze ilan bulundu", days, len(selected_kws), len(jobs))
     return list(jobs.values())
 
 
 def fetch_detail(client: httpx.Client, job: Job) -> Job:
-    """Önce hızlı Guest Detail API'sini, 429 alırsa doğrudan web sayfasını dener.
-    İkisi de 429/zaman aşımı verirse arama motorundan gelen özet veya başlıkla devam eder."""
-    for url_tpl in (API_DETAIL_URL, WEB_DETAIL_URL):
+    """Önce Guest Detail API'sini, 429/soğumada doğrudan web sayfasını dener.
+    429/999/403 alan kanalı dinlenmeye alır; ikisi de kapalıysa kart bilgisiyle devam eder."""
+    for ch_name, url_tpl in (("DetailAPI", API_DETAIL_URL), ("DetailWeb", WEB_DETAIL_URL)):
+        if _is_cooling(ch_name):
+            continue
         try:
-            r = client.get(url_tpl.format(id=job.native_id), headers=random_headers(), timeout=10.0)
-            if r.status_code == 429:
-                polite_sleep(1.5, 3.0)
+            r = client.get(url_tpl.format(id=job.native_id), headers=_browser_headers(), timeout=10.0)
+            if r.status_code in (429, 999, 403) or "authwall" in str(r.url).lower():
+                _set_cooldown(ch_name, r, default_sec=3600.0)
                 continue
             r.raise_for_status()
             soup = BeautifulSoup(r.text, "html.parser")
@@ -222,9 +308,13 @@ def fetch_detail(client: httpx.Client, job: Job) -> Job:
                     job.location = _text(soup.select_one(".topcard__flavor--bullet"))
                 return job
         except httpx.HTTPError as e:
-            log.debug("LinkedIn detay alternatif kanal hatası (%s): %s", job.native_id, e)
+            resp = getattr(e, "response", None)
+            if resp is not None and getattr(resp, "status_code", 0) in (429, 999, 403):
+                _set_cooldown(ch_name, resp, default_sec=3600.0)
+            log.debug("LinkedIn detay alternatif kanal hatası (%s / %s): %s", ch_name, job.native_id, e)
             continue
 
+    job.extra["_detail_fallback"] = "1"
     if not job.description and job.title:
         job.description = f"{job.title} — {job.company} ({job.location})"
     return job

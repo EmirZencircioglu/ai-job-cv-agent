@@ -98,8 +98,12 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
     with http_client() as client:
         if src["linkedin"]["enabled"]:
             found += linkedin.search(
-                client, s["keywords"], src["linkedin"]["location"],
-                src["linkedin"]["posted_within_days"], on_issue=on_issue,
+                client,
+                s["keywords"],
+                src["linkedin"]["location"],
+                src["linkedin"]["posted_within_days"],
+                on_issue=on_issue,
+                queries_per_run=src["linkedin"].get("queries_per_run", 1),
             )
         if src["kariyernet"]["enabled"]:
             found += kariyernet.search(client, src["kariyernet"]["queries"], on_issue=on_issue)
@@ -135,14 +139,22 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
         skipped_sources: set[str] = set()
         relevance_terms = _build_relevance_terms(cfg)
         for job in mixed:
-            if failures.get(job.source, 0) >= 2:
-                if job.source not in skipped_sources:
-                    skipped_sources.add(job.source)
-                    on_issue(f"⚠️ {job.source} ilan detaylarında hız sınırı koydu; kalan {job.source} ilanları sonraki tura bırakıldı.")
-                continue
-            fetcher = linkedin.fetch_detail if job.source == "LinkedIn" else kariyernet.fetch_detail
-            job = fetcher(client, job)
-            polite_sleep(2.5, 6.0)
+            was_fallback = False
+            if job.source == "LinkedIn" and linkedin.is_detail_cooling():
+                was_fallback = True
+                if not job.description and job.title:
+                    job.description = f"{job.title} — {job.company} ({job.location})"
+            else:
+                if failures.get(job.source, 0) >= 2:
+                    if job.source not in skipped_sources:
+                        skipped_sources.add(job.source)
+                        on_issue(f"⚠️ {job.source} ilan detaylarında hız sınırı koydu; kalan {job.source} ilanları sonraki tura bırakıldı.")
+                    continue
+                fetcher = linkedin.fetch_detail if job.source == "LinkedIn" else kariyernet.fetch_detail
+                job = fetcher(client, job)
+                was_fallback = bool(job.extra.pop("_detail_fallback", None))
+                if not was_fallback:
+                    polite_sleep(3.5, 6.5) if job.source == "LinkedIn" else polite_sleep(2.5, 5.0)
             if not job.description:
                 failures[job.source] = failures.get(job.source, 0) + 1
                 continue  # Kaydetme; sonraki turda tekrar denenecek

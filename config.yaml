@@ -45,7 +45,7 @@ search:
   keywords:
     - "Finans OR Finance OR Yatırım OR Investment"
     - "Veri Analizi OR Data Analyst OR Portföy OR Portfolio"
-    - "Uzun Dönem Stajyer OR Long Term Intern"
+    - "Hazine OR Treasury OR Risk OR Denetim OR Audit OR Bankacılık"
 
   location: "İstanbul"
   experience_level: "internship"   # stajyer
@@ -160,6 +160,7 @@ sources:
     enabled: true
     location: "Istanbul, Turkey"   # LinkedIn Türkçe 'İ' harfini tanımıyor, ASCII yazılmalı
     posted_within_days: 3          # Sadece son 3 gün (ve anlık yeni) ilanlar
+    queries_per_run: 1             # Her turda döngüsel 1 sorgu (429 hız sınırını %66 azaltır)
   kariyernet:
     enabled: true
     # kariyer.net/is-ilanlari/stajyer?ct=34,82&kw=<sorgu> (ve 403 durumunda arama motoru köprüsü) ile aranır
