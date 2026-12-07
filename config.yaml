@@ -180,6 +180,6 @@ sources:
     lookback_days: 3
 
 scheduler:
-  interval_minutes: 30             # Yarım saatte bir (30 dk) otomatik tarama
+  interval_minutes: 45             # 45 dakikada bir otomatik tarama
   jitter_minutes: 3                # +/- 3 dk küçük rastgele sapma
   quiet_hours: [3, 7]              # Gece 03:00 - 07:00 arası sessiz saatler

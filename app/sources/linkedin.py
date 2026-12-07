@@ -47,7 +47,7 @@ _channel_cooldown: dict[str, float] = {}
 _last_issue_notified_at = 0.0
 _last_direct_success_at = 0.0
 _last_diag = "henüz taranmadı"
-_MIN_DIRECT_INTERVAL_SEC = 3300.0  # LinkedIn doğrudan taramasını ~55-60 dk'da bir ile sınırla
+_MIN_DIRECT_INTERVAL_SEC = 2400.0  # 45 dk'lık turlara tam uyması için min. 40 dk koruma aralığı
 
 
 def last_status_summary() -> str:
@@ -248,9 +248,9 @@ def search(
 ) -> list[Job]:
     global _last_issue_notified_at, _last_direct_success_at, _last_diag
     now = time.time()
-    # Bot 30 dk'da bir çalışırken LinkedIn'e en fazla ~60 dk'da bir doğrudan istek at (429 önleyici)
+    # LinkedIn'e en fazla ~45 dk'da bir doğrudan istek at (429 önleyici)
     if _last_direct_success_at and (now - _last_direct_success_at) < _MIN_DIRECT_INTERVAL_SEC:
-        log.info("LinkedIn 60 dk aralığı içinde (son başarılı tarama %.0f dk önce); bu tur atlanıyor.", (now - _last_direct_success_at) / 60)
+        log.info("LinkedIn 45 dk aralığı içinde (son başarılı tarama %.0f dk önce); bu tur atlanıyor.", (now - _last_direct_success_at) / 60)
         return []
 
     jobs: dict[str, Job] = {}
