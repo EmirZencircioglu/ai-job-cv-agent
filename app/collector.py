@@ -14,7 +14,7 @@ from app import storage
 from app.config import path, settings
 from app.models import Job, http_client, polite_sleep
 from app.progress import ProgressFn, noop
-from app.sources import gmail_alerts, kariyernet, linkedin
+from app.sources import gmail_alerts, kariyernet, linkedin, youthall
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,8 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
             )
         if src["kariyernet"]["enabled"]:
             found += kariyernet.search(client, src["kariyernet"]["queries"], on_issue=on_issue)
+        if src.get("youthall", {}).get("enabled"):
+            found += youthall.search(client, src["youthall"]["urls"], on_issue=on_issue)
         if src["gmail"]["enabled"]:
             found += gmail_alerts.fetch(client, src["gmail"]["lookback_days"])
 
@@ -150,9 +152,15 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
                         skipped_sources.add(job.source)
                         on_issue(f"⚠️ {job.source} ilan detaylarında hız sınırı koydu; kalan {job.source} ilanları sonraki tura bırakıldı.")
                     continue
-                fetcher = linkedin.fetch_detail if job.source == "LinkedIn" else kariyernet.fetch_detail
-                job = fetcher(client, job)
+                if job.source == "LinkedIn":
+                    job = linkedin.fetch_detail(client, job)
+                elif job.source == "Youthall":
+                    job = youthall.fetch_detail(client, job, max_days=src.get("youthall", {}).get("max_days", 14))
+                else:
+                    job = kariyernet.fetch_detail(client, job)
                 was_fallback = bool(job.extra.pop("_detail_fallback", None))
+                if job.extra.pop("_too_old", None):
+                    continue
                 if not was_fallback:
                     polite_sleep(3.5, 6.5) if job.source == "LinkedIn" else polite_sleep(2.5, 5.0)
             if not job.description:

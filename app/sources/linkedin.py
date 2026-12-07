@@ -29,6 +29,12 @@ TR_SSR_SEARCH_URL = "https://tr.linkedin.com/jobs/search"
 API_SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 WEB_DETAIL_URL = "https://tr.linkedin.com/jobs/view/{id}"
 API_DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{id}"
+SEO_URLS = [
+    "https://www.linkedin.com/jobs/finance-intern-jobs-istanbul",
+    "https://tr.linkedin.com/jobs/data-analyst-intern-jobs-istanbul",
+    "https://www.linkedin.com/jobs/investment-intern-jobs-istanbul",
+    "https://tr.linkedin.com/jobs/finans-stajyeri-jobs-istanbul",
+]
 
 OLD_SNIPPET_RE = re.compile(
     r"\b(\d+\s+(?:week|weeks|month|months|year|years|hafta|ay|yıl)\s+ago|[4-9]\s+days?\s+ago|[123]\d\s+days?\s+ago)\b",
@@ -36,6 +42,7 @@ OLD_SNIPPET_RE = re.compile(
 )
 
 _query_cursor = 0
+_seo_cursor = 0
 _channel_cooldown: dict[str, float] = {}
 _last_issue_notified_at = 0.0
 
@@ -62,12 +69,12 @@ def _is_cooling(channel: str) -> bool:
     return time.time() < _channel_cooldown.get(channel, 0.0)
 
 
-def _set_cooldown(channel: str, resp: httpx.Response | None = None, default_sec: float = 3600.0) -> None:
+def _set_cooldown(channel: str, resp: httpx.Response | None = None, default_sec: float = 1800.0) -> None:
     wait_s = default_sec
     if resp is not None:
         ra = (resp.headers.get("Retry-After") or "").strip()
         if ra.isdigit():
-            wait_s = min(max(float(ra), 1800.0), 7200.0)
+            wait_s = min(max(float(ra), 900.0), 3600.0)
     _channel_cooldown[channel] = time.time() + wait_s
     log.info("LinkedIn %s kanalı %.0f dk dinlenmeye alındı.", channel, wait_s / 60)
 
@@ -154,18 +161,24 @@ def _search_via_ddg(jobs: dict[str, Job], max_days: int) -> int:
         "site:linkedin.com/jobs/view Data Analyst Intern Istanbul",
         "site:linkedin.com/jobs/view Investment Treasury Intern Istanbul",
     ]
-    backends = ("auto", "duckduckgo", "yahoo", "bing")
+    backends = ("yahoo", "duckduckgo", "auto", "startpage")
     added = 0
     for q in queries:
         results = []
         for backend in backends:
-            try:
-                results = DDGS().text(q, region="tr-tr", timelimit="w", max_results=10, backend=backend) or []
-                if results:
-                    break
-            except Exception as e:  # noqa: BLE001
-                log.debug("Arama köprüsü (%s / %s) hatası: %s", backend, q, e)
-                continue
+            for tl in ("w", None):
+                try:
+                    kwargs = {"region": "tr-tr", "max_results": 10, "backend": backend}
+                    if tl:
+                        kwargs["timelimit"] = tl
+                    results = DDGS().text(q, **kwargs) or []
+                    if results:
+                        break
+                except Exception as e:  # noqa: BLE001
+                    log.debug("Arama köprüsü (%s / tl=%s / %s) hatası: %s", backend, tl, q, e)
+                    continue
+            if results:
+                break
 
         for res in results:
             href = urllib.parse.unquote(res.get("href", ""))
@@ -201,6 +214,13 @@ def _search_via_ddg(jobs: dict[str, Job], max_days: int) -> int:
     return added
 
 
+def _next_seo_url() -> str:
+    global _seo_cursor
+    u = SEO_URLS[_seo_cursor % len(SEO_URLS)]
+    _seo_cursor = (_seo_cursor + 1) % len(SEO_URLS)
+    return u
+
+
 def _next_query_slice(keywords: list[str], queries_per_run: int) -> list[str]:
     global _query_cursor
     if not keywords:
@@ -234,14 +254,21 @@ def search(
             "position": "1",
             "pageNum": "0",
         }
+        seo_url = _next_seo_url()
+        channels = [
+            ("SSR", SSR_SEARCH_URL, params),
+            ("TR_SSR", TR_SSR_SEARCH_URL, params),
+            ("SEO", seo_url, None),
+            ("GuestAPI", API_SEARCH_URL, params),
+        ]
         fetched = False
-        for endpoint_name, url in [("SSR", SSR_SEARCH_URL), ("TR_SSR", TR_SSR_SEARCH_URL), ("GuestAPI", API_SEARCH_URL)]:
+        for endpoint_name, url, req_params in channels:
             if _is_cooling(endpoint_name):
                 continue
             try:
-                r = client.get(url, params=params, headers=_browser_headers(), timeout=15.0)
+                r = client.get(url, params=req_params, headers=_browser_headers(), timeout=15.0)
                 if _is_blocked_response(r):
-                    _set_cooldown(endpoint_name, r, default_sec=3600.0)
+                    _set_cooldown(endpoint_name, r, default_sec=1800.0)
                     continue
                 r.raise_for_status()
                 _parse_cards(r.text, jobs, max_days=days)
@@ -251,7 +278,7 @@ def search(
             except httpx.HTTPError as e:
                 resp = getattr(e, "response", None)
                 if resp is not None and getattr(resp, "status_code", 0) in (429, 999, 403):
-                    _set_cooldown(endpoint_name, resp, default_sec=3600.0)
+                    _set_cooldown(endpoint_name, resp, default_sec=1800.0)
                 log.debug("LinkedIn %s hatası (%s): %s", endpoint_name, kw, e)
                 continue
 
@@ -268,9 +295,12 @@ def search(
 
     if not jobs and not any_direct_ok:
         now = time.time()
-        if now - _last_issue_notified_at >= 7200:
+        if now - _last_issue_notified_at >= 21600:
             _last_issue_notified_at = now
-            on_issue("⚠️ LinkedIn tüm kanallarda hız sınırına takıldı; soğuma sonrası tekrar denenecek.")
+            on_issue(
+                "⚠️ LinkedIn bulut IP'sine geçici hız sınırı koydu; soğuma sonrası tekrar denenecek "
+                "(Youthall ve Kariyer.net taraması kesintisiz devam ediyor)."
+            )
 
     log.info("LinkedIn (son %d gün, %d sorgu): toplam %d taze ilan bulundu", days, len(selected_kws), len(jobs))
     return list(jobs.values())

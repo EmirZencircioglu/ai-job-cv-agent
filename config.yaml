@@ -169,6 +169,12 @@ sources:
       - "veri analiz"
       - "yatırım"
       - "portföy"
+  youthall:
+    enabled: true
+    max_days: 14
+    urls:
+      - "https://www.youthall.com/tr/is-ilanlari/stajyer/"
+      - "https://www.youthall.com/tr/jobs/"
   gmail:
     enabled: true                  # .env'de Gmail bilgileri yoksa otomatik atlanır
     lookback_days: 3
