@@ -45,6 +45,13 @@ _query_cursor = 0
 _seo_cursor = 0
 _channel_cooldown: dict[str, float] = {}
 _last_issue_notified_at = 0.0
+_last_direct_success_at = 0.0
+_last_diag = "henüz taranmadı"
+_MIN_DIRECT_INTERVAL_SEC = 3300.0  # LinkedIn doğrudan taramasını ~55-60 dk'da bir ile sınırla
+
+
+def last_status_summary() -> str:
+    return _last_diag
 
 
 def _text(el) -> str:
@@ -239,9 +246,16 @@ def search(
     on_issue: ProgressFn = noop,
     queries_per_run: int = 1,
 ) -> list[Job]:
-    global _last_issue_notified_at
+    global _last_issue_notified_at, _last_direct_success_at, _last_diag
+    now = time.time()
+    # Bot 30 dk'da bir çalışırken LinkedIn'e en fazla ~60 dk'da bir doğrudan istek at (429 önleyici)
+    if _last_direct_success_at and (now - _last_direct_success_at) < _MIN_DIRECT_INTERVAL_SEC:
+        log.info("LinkedIn 60 dk aralığı içinde (son başarılı tarama %.0f dk önce); bu tur atlanıyor.", (now - _last_direct_success_at) / 60)
+        return []
+
     jobs: dict[str, Job] = {}
     any_direct_ok = False
+    diag_parts: list[str] = []
     selected_kws = _next_query_slice(keywords, queries_per_run)
 
     for kw in selected_kws:
@@ -255,29 +269,39 @@ def search(
             "pageNum": "0",
         }
         seo_url = _next_seo_url()
-        channels = [
-            ("SSR", SSR_SEARCH_URL, params),
-            ("TR_SSR", TR_SSR_SEARCH_URL, params),
-            ("SEO", seo_url, None),
-            ("GuestAPI", API_SEARCH_URL, params),
-        ]
+        # Tek turda en fazla 2 temiz kanal dene (GuestAPI konut IP'sinde bile 429 verdiği için çıkarıldı)
+        primary_ssr = ("TR_SSR", TR_SSR_SEARCH_URL, params) if _is_cooling("SSR") else ("SSR", SSR_SEARCH_URL, params)
+        channels = [primary_ssr, ("SEO", seo_url, None)]
+
         fetched = False
+        attempted = 0
         for endpoint_name, url, req_params in channels:
             if _is_cooling(endpoint_name):
+                diag_parts.append(f"{endpoint_name}:cooling")
                 continue
+            if attempted > 0:
+                polite_sleep(4.0, 7.0)
+            attempted += 1
             try:
-                r = client.get(url, params=req_params, headers=_browser_headers(), timeout=15.0)
+                if hasattr(client, "cookies"):
+                    client.cookies.clear()
+                r = client.get(url, params=req_params, headers=random_headers(), timeout=15.0)
                 if _is_blocked_response(r):
+                    diag_parts.append(f"{endpoint_name}:{r.status_code}")
                     _set_cooldown(endpoint_name, r, default_sec=1800.0)
                     continue
                 r.raise_for_status()
-                _parse_cards(r.text, jobs, max_days=days)
+                added = _parse_cards(r.text, jobs, max_days=days)
+                diag_parts.append(f"{endpoint_name}:{r.status_code}({added})")
                 fetched = True
                 any_direct_ok = True
+                _last_direct_success_at = time.time()
                 break
             except httpx.HTTPError as e:
                 resp = getattr(e, "response", None)
-                if resp is not None and getattr(resp, "status_code", 0) in (429, 999, 403):
+                code = getattr(resp, "status_code", "err") if resp is not None else "err"
+                diag_parts.append(f"{endpoint_name}:{code}")
+                if resp is not None and code in (429, 999, 403):
                     _set_cooldown(endpoint_name, resp, default_sec=1800.0)
                 log.debug("LinkedIn %s hatası (%s): %s", endpoint_name, kw, e)
                 continue
@@ -285,24 +309,27 @@ def search(
         if not fetched:
             log.info("LinkedIn doğrudan kanallar '%s' için yanıt vermedi.", kw)
         if len(selected_kws) > 1:
-            polite_sleep(2.5, 4.5)
+            polite_sleep(4.0, 7.0)
 
     # Doğrudan kanallar dinlenmedeyse / engellendiyse arama motoru köprüsünü çalıştır
     if not any_direct_ok:
         ddg_added = _search_via_ddg(jobs, max_days=days)
+        diag_parts.append(f"Bridge:{ddg_added}")
         if ddg_added:
             log.info("Arama motoru köprüsünden %d yeni LinkedIn ilanı bulundu", ddg_added)
+
+    _last_diag = ", ".join(diag_parts) or "idle"
 
     if not jobs and not any_direct_ok:
         now = time.time()
         if now - _last_issue_notified_at >= 21600:
             _last_issue_notified_at = now
             on_issue(
-                "⚠️ LinkedIn bulut IP'sine geçici hız sınırı koydu; soğuma sonrası tekrar denenecek "
-                "(Youthall ve Kariyer.net taraması kesintisiz devam ediyor)."
+                f"⚠️ LinkedIn bulut IP'sine geçici hız sınırı koydu ({_last_diag}); "
+                "soğuma sonrası tekrar denenecek (Youthall ve Kariyer.net taraması kesintisiz devam ediyor)."
             )
 
-    log.info("LinkedIn (son %d gün, %d sorgu): toplam %d taze ilan bulundu", days, len(selected_kws), len(jobs))
+    log.info("LinkedIn (son %d gün, %d sorgu, %s): toplam %d taze ilan bulundu", days, len(selected_kws), _last_diag, len(jobs))
     return list(jobs.values())
 
 
@@ -313,9 +340,11 @@ def fetch_detail(client: httpx.Client, job: Job) -> Job:
         if _is_cooling(ch_name):
             continue
         try:
-            r = client.get(url_tpl.format(id=job.native_id), headers=_browser_headers(), timeout=10.0)
+            if hasattr(client, "cookies"):
+                client.cookies.clear()
+            r = client.get(url_tpl.format(id=job.native_id), headers=random_headers(), timeout=10.0)
             if r.status_code in (429, 999, 403) or "authwall" in str(r.url).lower():
-                _set_cooldown(ch_name, r, default_sec=3600.0)
+                _set_cooldown(ch_name, r, default_sec=1800.0)
                 continue
             r.raise_for_status()
             soup = BeautifulSoup(r.text, "html.parser")

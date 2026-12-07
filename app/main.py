@@ -5,6 +5,7 @@ Kullanım:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -25,10 +26,16 @@ log = logging.getLogger(__name__)
 
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
+        from app.sources import linkedin
+
+        payload = json.dumps(
+            {"status": "ok", "service": "emir-is-asistani", "linkedin": linkedin.last_status_summary()},
+            ensure_ascii=False,
+        ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.end_headers()
-        self.wfile.write(b'{"status":"ok","service":"emir-is-asistani"}')
+        self.wfile.write(payload)
 
     def do_HEAD(self) -> None:  # noqa: N802
         self.send_response(200)
