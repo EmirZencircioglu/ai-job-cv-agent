@@ -18,5 +18,9 @@ services:
         sync: false
       - key: CANDIDATE_LOCATION
         sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: SERPAPI_API_KEY
+        sync: false
       - key: TZ
         value: Europe/Istanbul

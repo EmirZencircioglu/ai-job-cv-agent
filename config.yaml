@@ -175,11 +175,37 @@ sources:
     urls:
       - "https://www.youthall.com/tr/is-ilanlari/stajyer/"
       - "https://www.youthall.com/tr/jobs/"
+  tavily:
+    enabled: true                  # TAVILY_API_KEY tanımlıysa aktif (aylık 1.000 ücretsiz kredi, kartsız)
+    days: 3
+    max_results: 15
+    daily_limit: 30                # Günlük tavan (<= 900/ay; 1.000 ücretsiz limiti korur)
+    min_interval_minutes: 35       # 45 dk'lık turlarla uyumlu, spam /ara korumalı
+    domains:
+      - "linkedin.com"
+      - "tr.linkedin.com"
+      - "kariyer.net"
+    queries:
+      - "Istanbul Finans Finance Yatırım Investment Stajyer Intern"
+      - "Istanbul Veri Analizi Data Analyst Business Intelligence Stajyer Intern"
+      - "Istanbul Hazine Treasury Portföy Portfolio Bankacılık Stajyer Intern"
+      - "Istanbul Risk Denetim Audit Ekonomi Uzun Dönem Stajyer Intern"
+  google_jobs:
+    enabled: true                  # SERPAPI_API_KEY tanımlıysa aktif (aylık 250 ücretsiz arama, kartsız)
+    location: "Istanbul, Turkey"
+    days: 3
+    daily_limit: 7                 # Günde max 7 arama (~210/ay; 250 ücretsiz limiti korur)
+    min_interval_minutes: 180      # En fazla 3 saatte bir tüm platformları tarar
+    queries:
+      - "finans stajyer istanbul"
+      - "data analyst intern istanbul"
+      - "yatırım portföy hazine stajyer istanbul"
+      - "bankacılık risk denetim stajyer istanbul"
   gmail:
     enabled: true                  # .env'de Gmail bilgileri yoksa otomatik atlanır
     lookback_days: 3
 
 scheduler:
-  interval_minutes: 60             # Saat başı (60 dk) otomatik tarama
-  jitter_minutes: 5                # +/- 5 dk küçük rastgele sapma
+  interval_minutes: 45             # 45 dakikada bir otomatik tarama
+  jitter_minutes: 4                # +/- 4 dk küçük rastgele sapma
   quiet_hours: [3, 7]              # Gece 03:00 - 07:00 arası sessiz saatler

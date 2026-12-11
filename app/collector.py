@@ -14,7 +14,7 @@ from app import storage
 from app.config import path, settings
 from app.models import Job, http_client, polite_sleep
 from app.progress import ProgressFn, noop
-from app.sources import gmail_alerts, kariyernet, linkedin, youthall
+from app.sources import gmail_alerts, google_jobs, kariyernet, linkedin, tavily_search, youthall
 
 log = logging.getLogger(__name__)
 
@@ -80,9 +80,10 @@ def _prefilter(job: Job, excludes: list[str]) -> bool:
     title = _norm(job.title or "")
     if any(_norm(x) in title for x in excludes):
         return False
-    if job.source == "Kariyer.net" and title:
-        # Kariyer.net aramaları gevşek; sadece staj ilanlarını tut
-        if not (INTERN_RE.search(title) or "staj" in _norm(job.extra.get("Pozisyon", ""))):
+    require_intern = job.source in ("Kariyer.net", "Google Jobs") or bool(job.extra.get("_require_intern"))
+    if require_intern and title:
+        pos_meta = _norm(f"{job.extra.get('Pozisyon', '')} {job.extra.get('Çalışma Tipi', '')}")
+        if not (INTERN_RE.search(title) or "staj" in pos_meta or "intern" in pos_meta):
             return False
     loc = _norm(job.location or "")
     if loc and not any(x in loc for x in LOCATION_OK):
@@ -95,6 +96,12 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
     s, src = cfg["search"], cfg["sources"]
     found: list[Job] = []
 
+    tavily_cfg = src.get("tavily", {})
+    gjobs_cfg = src.get("google_jobs", {})
+    tavily_active = bool(tavily_cfg.get("enabled", True)) and tavily_search.is_configured()
+    gjobs_active = bool(gjobs_cfg.get("enabled", True)) and google_jobs.is_configured()
+    cloud_api_active = tavily_active or gjobs_active
+
     with http_client() as client:
         if src["linkedin"]["enabled"]:
             found += linkedin.search(
@@ -104,9 +111,37 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
                 src["linkedin"]["posted_within_days"],
                 on_issue=on_issue,
                 queries_per_run=src["linkedin"].get("queries_per_run", 1),
+                use_ddg_bridge=not tavily_active,
+                suppress_issue_alert=cloud_api_active,
+            )
+        if tavily_active:
+            found += tavily_search.search(
+                client,
+                queries=tavily_cfg.get("queries"),
+                domains=tavily_cfg.get("domains"),
+                days=tavily_cfg.get("days", src["linkedin"]["posted_within_days"]),
+                max_results=tavily_cfg.get("max_results", 15),
+                daily_limit=tavily_cfg.get("daily_limit", 30),
+                min_interval_minutes=tavily_cfg.get("min_interval_minutes", 35),
+                on_issue=on_issue,
+            )
+        if gjobs_active:
+            found += google_jobs.search(
+                client,
+                queries=gjobs_cfg.get("queries"),
+                location=gjobs_cfg.get("location", src["linkedin"]["location"]),
+                days=gjobs_cfg.get("days", src["linkedin"]["posted_within_days"]),
+                daily_limit=gjobs_cfg.get("daily_limit", 7),
+                min_interval_minutes=gjobs_cfg.get("min_interval_minutes", 180),
+                on_issue=on_issue,
             )
         if src["kariyernet"]["enabled"]:
-            found += kariyernet.search(client, src["kariyernet"]["queries"], on_issue=on_issue)
+            found += kariyernet.search(
+                client,
+                src["kariyernet"]["queries"],
+                on_issue=on_issue,
+                use_bridge=not tavily_active,
+            )
         if src.get("youthall", {}).get("enabled"):
             found += youthall.search(client, src["youthall"]["urls"], on_issue=on_issue)
         if src["gmail"]["enabled"]:
@@ -142,7 +177,12 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
         relevance_terms = _build_relevance_terms(cfg)
         for job in mixed:
             was_fallback = False
-            if job.source == "LinkedIn" and linkedin.is_detail_cooling():
+            api_enriched = bool(job.extra.pop("_api_enriched", None))
+            if api_enriched and len(job.description or "") >= 120:
+                was_fallback = True  # Tavily / Google Jobs zaten zengin açıklama getirdi; 429/403 riskine girme
+            elif job.source == "Google Jobs":
+                was_fallback = True
+            elif job.source == "LinkedIn" and linkedin.is_detail_cooling():
                 was_fallback = True
                 if not job.description and job.title:
                     job.description = f"{job.title} — {job.company} ({job.location})"
@@ -170,6 +210,7 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
             # E-postadan gelen ilanlar başlık bilgisi şimdi geldiği için tekrar filtrelenir
             if not job.title or not _prefilter(job, s["exclude_keywords"]) or storage.is_seen(job):
                 continue
+            job.extra.pop("_require_intern", None)
             if not _matches_cv_domain(job, relevance_terms):
                 storage.add(job)
                 storage.set_match(

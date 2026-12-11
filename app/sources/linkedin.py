@@ -47,7 +47,7 @@ _channel_cooldown: dict[str, float] = {}
 _last_issue_notified_at = 0.0
 _last_direct_success_at = 0.0
 _last_diag = "henüz taranmadı"
-_MIN_DIRECT_INTERVAL_SEC = 3300.0  # 60 dk'lık turlara uyması için min. 55 dk koruma aralığı
+_MIN_DIRECT_INTERVAL_SEC = 2400.0  # 45 dk'lık turlara uyması için min. 40 dk koruma aralığı
 
 
 def last_status_summary() -> str:
@@ -245,12 +245,14 @@ def search(
     days: int,
     on_issue: ProgressFn = noop,
     queries_per_run: int = 1,
+    use_ddg_bridge: bool = True,
+    suppress_issue_alert: bool = False,
 ) -> list[Job]:
     global _last_issue_notified_at, _last_direct_success_at, _last_diag
     now = time.time()
-    # LinkedIn'e en fazla ~60 dk'da bir doğrudan istek at (429 önleyici)
+    # LinkedIn'e en fazla ~40 dk'da bir doğrudan istek at (429 önleyici)
     if _last_direct_success_at and (now - _last_direct_success_at) < _MIN_DIRECT_INTERVAL_SEC:
-        log.info("LinkedIn 60 dk aralığı içinde (son başarılı tarama %.0f dk önce); bu tur atlanıyor.", (now - _last_direct_success_at) / 60)
+        log.info("LinkedIn bekleme aralığı içinde (son başarılı tarama %.0f dk önce); doğrudan tarama atlanıyor.", (now - _last_direct_success_at) / 60)
         return []
 
     jobs: dict[str, Job] = {}
@@ -313,14 +315,17 @@ def search(
 
     # Doğrudan kanallar dinlenmedeyse / engellendiyse arama motoru köprüsünü çalıştır
     if not any_direct_ok:
-        ddg_added = _search_via_ddg(jobs, max_days=days)
-        diag_parts.append(f"Bridge:{ddg_added}")
-        if ddg_added:
-            log.info("Arama motoru köprüsünden %d yeni LinkedIn ilanı bulundu", ddg_added)
+        if use_ddg_bridge:
+            ddg_added = _search_via_ddg(jobs, max_days=days)
+            diag_parts.append(f"Bridge:{ddg_added}")
+            if ddg_added:
+                log.info("Arama motoru köprüsünden %d yeni LinkedIn ilanı bulundu", ddg_added)
+        else:
+            diag_parts.append("Bridge:Tavily")
 
     _last_diag = ", ".join(diag_parts) or "idle"
 
-    if not jobs and not any_direct_ok:
+    if not jobs and not any_direct_ok and not suppress_issue_alert:
         now = time.time()
         if now - _last_issue_notified_at >= 21600:
             _last_issue_notified_at = now

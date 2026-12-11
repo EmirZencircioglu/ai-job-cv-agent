@@ -108,7 +108,7 @@ async def send_job(app: Application, job: JobCard) -> None:
 # ---------------------------------------------------------------- komutlar
 HELP = (
     "👋 Merhaba! Ben <b>Emir İş Asistanı</b>.\n\n"
-    "CV'ine uygun staj ilanlarını LinkedIn ve Kariyer.net'te otomatik tarayıp sana bildireceğim. "
+    "CV'ine uygun staj ilanlarını LinkedIn, Kariyer.net, Youthall ve Google Jobs'ta otomatik tarayıp sana bildireceğim. "
     "Beğendiğin ilanda <b>📝 CV'mi Düzenle</b> butonuna basarsan o ilana özel PDF CV hazırlarım.\n\n"
     "<b>Komutlar</b>\n"
     "/ara - Şimdi yeni ilan tara\n"
@@ -163,16 +163,22 @@ async def cmd_esik(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_durum(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     from app import storage
+    from app.sources import google_jobs, tavily_search
 
     state = load_state()
     s = settings()
     st = storage.stats()
+    tavily_lim = s["sources"].get("tavily", {}).get("daily_limit", 30)
+    gjobs_lim = s["sources"].get("google_jobs", {}).get("daily_limit", 7)
     text = (
         "🟢 <b>Agent çalışıyor</b>\n\n"
         f"📍 Konum: {html.escape(s['search']['location'])}\n"
         f"🎯 Eşik: %{min_score()}\n"
         f"⏱ Otomatik tarama: ~{s['scheduler']['interval_minutes']} dk'da bir\n"
         f"🕐 Son tarama: {state.get('last_scan', 'henüz yapılmadı')}\n\n"
+        f"🌐 <b>Bulut Arama API'leri</b>\n"
+        f"• Tavily: {html.escape(tavily_search.usage_summary(tavily_lim))}\n"
+        f"• Google Jobs: {html.escape(google_jobs.usage_summary(gjobs_lim))}\n\n"
         f"📦 Toplam incelenen (son 1 hafta): {sum(st.values())}\n"
         f"📨 Bildirilen: {st.get('notified', 0)}  ·  ⏳ Bekleyen: {st.get('scored', 0)}\n"
         f"📉 Eşik altı: {st.get('below', 0)}  ·  ❌ Gizlenen: {st.get('skipped', 0)}"

@@ -153,6 +153,7 @@ def search(
     city_slug: str = "istanbul",
     on_issue: ProgressFn = noop,
     max_days: int = 3,
+    use_bridge: bool = True,
 ) -> list[Job]:
     jobs: dict[str, Job] = {}
     direct_blocked = False
@@ -208,8 +209,8 @@ def search(
             )
         polite_sleep()
 
-    # 2. Kanal: Doğrudan kanal 403 aldıysa Arama Motoru Köprüsü
-    if direct_blocked:
+    # 2. Kanal: Doğrudan kanal 403 aldıysa Arama Motoru Köprüsü (Tavily aktifse atlanır)
+    if direct_blocked and use_bridge:
         bridge_count = _search_via_bridge(jobs, max_days=max_days)
         if bridge_count:
             log.info("Kariyer.net (arama motoru köprüsü): %d taze ilan bulundu", bridge_count)

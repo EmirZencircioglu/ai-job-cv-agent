@@ -26,10 +26,16 @@ log = logging.getLogger(__name__)
 
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
-        from app.sources import linkedin
+        from app.sources import google_jobs, linkedin, tavily_search
 
         payload = json.dumps(
-            {"status": "ok", "service": "emir-is-asistani", "linkedin": linkedin.last_status_summary()},
+            {
+                "status": "ok",
+                "service": "emir-is-asistani",
+                "linkedin": linkedin.last_status_summary(),
+                "tavily": tavily_search.last_status_summary(),
+                "google_jobs": google_jobs.last_status_summary(),
+            },
             ensure_ascii=False,
         ).encode("utf-8")
         self.send_response(200)
