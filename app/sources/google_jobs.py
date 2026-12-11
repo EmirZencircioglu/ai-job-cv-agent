@@ -1,13 +1,14 @@
-"""SerpApi Google Jobs (`engine=google_jobs`) ile tüm platformlardaki İstanbul staj ilanlarını tarama modülü.
+"""SerpApi Google Arama (`engine=google`, `gl=tr`, `tbs=qdr:d3`) ile LinkedIn & Kariyer.net taze ilan tarama modülü.
+
+Google for Jobs Türkiye'de (`gl=tr`) desteklenmediği için doğrudan Google Türkiye
+(`google.com.tr`) organik indeksinden son 3 günün (`tbs=qdr:d3`) LinkedIn (`/jobs/view/`)
+ve Kariyer.net (`/is-ilani/`) ilanlarını bulut IP engeline takılmadan çeker.
 
 Ücretsiz katman: aylık 250 arama (kredi kartı gerektirmez, her ay yenilenir).
-Tek sorguda LinkedIn, Kariyer.net, Indeed, Glassdoor ve şirket kariyer sayfalarındaki
-son 3 günün ilanlarını tam açıklaması ve gerçek yayınlanma tarihiyle birlikte döndürür.
-Varsayılan koruma: en fazla 3 saatte bir ve günde maksimum 7 arama (~210/ay <= 250/ay).
+Varsayılan koruma: en fazla 2.5–3 saatte bir ve günde maksimum 7 arama (~210/ay <= 250/ay).
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import re
@@ -27,11 +28,23 @@ SERPAPI_URL = "https://serpapi.com/search.json"
 LINKEDIN_JOB_RE = re.compile(r"linkedin\.com/jobs/view/[^\"<>?\s]*?(\d{8,12})", re.I)
 KARIYER_JOB_RE = re.compile(r"kariyer\.net(/is-ilani/[^?#\s\"'<>]+-(\d{6,10}))", re.I)
 
+OLD_TEXT_RE = re.compile(
+    r"\b("
+    r"\d+\s+(?:week|weeks|month|months|year|years)\s+ago|"
+    r"[4-9]\s+days?\s+ago|"
+    r"[123]\d\s+days?\s+ago|"
+    r"\d+\s+(?:hafta|ay|yıl)\s+önce|"
+    r"[4-9]\s+gün\s+önce|"
+    r"[123]\d\s+gün\s+önce"
+    r")\b",
+    re.I,
+)
+
 DEFAULT_QUERIES = [
-    "finans stajyer istanbul",
-    "data analyst intern istanbul",
-    "yatırım portföy hazine stajyer istanbul",
-    "bankacılık risk denetim stajyer istanbul",
+    'site:linkedin.com/jobs/view (finans OR finance OR yatırım OR investment) (stajyer OR intern) istanbul',
+    'site:linkedin.com/jobs/view ("veri analizi" OR "data analyst" OR "business intelligence" OR python) (stajyer OR intern) istanbul',
+    'site:linkedin.com/jobs/view (hazine OR treasury OR portföy OR portfolio OR bankacılık OR risk) (stajyer OR intern) istanbul',
+    'site:kariyer.net/is-ilani (finans OR yatırım OR portföy OR "veri analizi" OR hazine) stajyer istanbul',
 ]
 
 _query_cursor = 0
@@ -81,108 +94,128 @@ def _next_query(queries: list[str]) -> str:
     return q
 
 
-def _check_posted_at(posted_at: str, max_days: int) -> tuple[bool, str]:
-    """Google Jobs `posted_at` metnini ('3 saat önce', '2 days ago') doğrular."""
-    text = (posted_at or "").strip()
-    if not text:
-        return True, f"Son {max_days} gün içinde"
-
-    low = text.lower()
-    if any(w in low for w in ("week", "hafta", "month", "ay", "year", "yıl")):
+def _check_freshness(date_str: str, title: str, snippet: str, max_days: int) -> tuple[bool, str]:
+    """Sonucun son `max_days` (3 gün) içinde olup olmadığını doğrular."""
+    combined = f"{date_str} {title} {snippet}"
+    if OLD_TEXT_RE.search(combined):
         return False, ""
 
-    m_day = re.search(r"(\d+)\s*(?:day|days|gün)", low)
-    if m_day:
-        days_ago = int(m_day.group(1))
-        if days_ago > max_days:
-            return False, ""
-    return True, text
+    today = date.today()
+    for dm in re.finditer(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", combined):
+        try:
+            d = date(int(dm.group(3)), int(dm.group(2)), int(dm.group(1)))
+            diff = (today - d).days
+            if 0 <= diff <= 365:
+                if diff > max_days:
+                    return False, ""
+                return True, f"Bugün ({dm.group(0)})" if diff == 0 else f"{diff} gün önce ({dm.group(0)})"
+        except ValueError:
+            continue
+
+    label = (date_str or "").strip() or f"Son {max_days} gün içinde"
+    return True, label
 
 
-def _pick_canonical_link(item: dict) -> tuple[str, str, str]:
-    """Başvuru seçeneklerinden LinkedIn veya Kariyer.net varsa kanonik kaynak/ID üretir."""
-    options = item.get("apply_options") or []
-    candidate_urls: list[str] = []
-    for opt in options:
-        if isinstance(opt, dict) and opt.get("link"):
-            candidate_urls.append(urllib.parse.unquote(str(opt["link"]).strip()))
-    if item.get("share_link"):
-        candidate_urls.append(urllib.parse.unquote(str(item["share_link"]).strip()))
-    for rel in item.get("related_links") or []:
-        if isinstance(rel, dict) and rel.get("link"):
-            candidate_urls.append(urllib.parse.unquote(str(rel["link"]).strip()))
-
-    for u in candidate_urls:
-        m_li = LINKEDIN_JOB_RE.search(u)
-        if m_li:
-            jid = m_li.group(1)
-            return "LinkedIn", jid, f"https://www.linkedin.com/jobs/view/{jid}"
-
-    for u in candidate_urls:
-        m_kn = KARIYER_JOB_RE.search(u)
-        if m_kn:
-            path_part, jid = m_kn.group(1), m_kn.group(2)
-            return "Kariyer.net", jid, f"https://www.kariyer.net{path_part}"
-
-    best_url = next((u for u in candidate_urls if u.startswith("http")), "")
-    raw_id = str(item.get("job_id") or f"{item.get('title', '')}|{item.get('company_name', '')}|{best_url}")
-    nid = hashlib.sha1(raw_id.encode("utf-8")).hexdigest()[:12]
-    return "Google Jobs", nid, best_url
+def _parse_linkedin_title(raw_title: str) -> tuple[str, str]:
+    clean = re.sub(r"\s*[-|]\s*LinkedIn.*$", "", raw_title or "", flags=re.I).strip()
+    m = re.match(r"^(.+?)\s+hiring\s+(.+?)(?:\s+in\s+.+)?$", clean, re.I)
+    if m:
+        return m.group(2).strip(), m.group(1).strip()
+    m_tr = re.match(r"^(.+?),\s+(.+?)\s+pozisyonu\s+için\s+işe\s+alım", clean, re.I)
+    if m_tr:
+        return m_tr.group(2).strip(), m_tr.group(1).strip()
+    parts = [p.strip() for p in re.split(r"\s+[-–|]\s+", clean) if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], parts[1]
+    return clean, "LinkedIn İlanı"
 
 
-def _parse_job(item: dict, max_days: int) -> Job | None:
-    title = str(item.get("title") or "").strip()
-    company = str(item.get("company_name") or "").strip()
-    if not title or not company:
+def _parse_kariyer_title(raw_title: str, snippet: str) -> tuple[str, str]:
+    m = re.search(r"Kariyer\.net'teki\s+(.+?)\s+firmasına\s+ait\s+(.+?)\s+iş\s+ilanını", snippet or "", re.I)
+    if m:
+        return m.group(2).strip(), m.group(1).strip()
+    clean = re.sub(r"\s*[-|]\s*Kariyer\.net.*$", "", raw_title or "", flags=re.I).strip()
+    clean = re.sub(r"\s*[-|]\s*\d{2}\.\d{2}\.\d{4}.*$", "", clean).strip()
+    clean = re.sub(r"\s+İş\s+İlanı.*$", "", clean, flags=re.I).strip()
+    m2 = re.match(
+        r"^(.+?)\s+((?:Uzun Dönem\s+|Üniversite\s+|Zorunlu\s+)?(?:[\wÇĞİÖŞÜçğıöşü]+\s+){0,2}Stajyer[i]?.*)$",
+        clean,
+        re.I,
+    )
+    if m2:
+        return m2.group(2).strip(), m2.group(1).strip()
+    return clean, "Kariyer.net İlanı"
+
+
+def _parse_organic(item: dict, max_days: int) -> Job | None:
+    link = urllib.parse.unquote(str(item.get("link") or "").strip())
+    if not link:
         return None
+    raw_title = str(item.get("title") or "").strip()
+    snippet = re.sub(r"\s+", " ", str(item.get("snippet") or "")).strip()
+    date_str = str(item.get("date") or "").strip()
 
-    ext = item.get("detected_extensions") or {}
-    posted_at = str(ext.get("posted_at") or "").strip()
-    is_fresh, posted_label = _check_posted_at(posted_at, max_days)
+    is_fresh, posted_label = _check_freshness(date_str, raw_title, snippet, max_days)
     if not is_fresh:
         return None
 
-    source, native_id, url = _pick_canonical_link(item)
-    if not url:
-        return None
-
-    location = str(item.get("location") or "Istanbul, Turkey").strip()
-    description = str(item.get("description") or "").strip()
-
     extra: dict[str, str] = {
         "Yayınlanma": posted_label,
-        "Keşif Kanalı": str(item.get("via") or "Google Jobs").strip(),
-        "_api_enriched": "1",
+        "Keşif Kanalı": "SerpApi Google TR",
         "_require_intern": "1",
     }
-    if ext.get("schedule_type"):
-        extra["Çalışma Tipi"] = str(ext["schedule_type"]).strip()
-    if ext.get("work_from_home"):
-        extra["Çalışma Modeli"] = "Uzaktan / Hibrit"
+    if len(snippet) >= 80:
+        extra["_api_enriched"] = "1"
 
-    return Job(
-        source=source,
-        native_id=native_id,
-        title=title,
-        company=company,
-        location=location,
-        url=url,
-        description=description or f"{title} — {company} ({location})",
-        posted=posted_label,
-        extra=extra,
-    )
+    m_li = LINKEDIN_JOB_RE.search(link)
+    if m_li:
+        jid = m_li.group(1)
+        title, company = _parse_linkedin_title(raw_title)
+        if not title:
+            return None
+        return Job(
+            source="LinkedIn",
+            native_id=jid,
+            title=title,
+            company=company,
+            location="Istanbul, Turkey",
+            url=f"https://www.linkedin.com/jobs/view/{jid}",
+            description=snippet or f"{title} — {company} (Istanbul, Turkey)",
+            posted=posted_label,
+            extra=extra,
+        )
+
+    m_kn = KARIYER_JOB_RE.search(link)
+    if m_kn:
+        path_part, jid = m_kn.group(1), m_kn.group(2)
+        title, company = _parse_kariyer_title(raw_title, snippet)
+        if not title:
+            return None
+        return Job(
+            source="Kariyer.net",
+            native_id=jid,
+            title=title,
+            company=company,
+            location="İstanbul",
+            url=f"https://www.kariyer.net{path_part}",
+            description=snippet or f"{title} — {company} (İstanbul)",
+            posted=posted_label,
+            extra=extra,
+        )
+
+    return None
 
 
 def search(
     client: httpx.Client,
     queries: list[str] | None = None,
-    location: str = "Istanbul, Turkey",
+    location: str = "Istanbul,Turkey",
     days: int = 3,
     daily_limit: int = 7,
     min_interval_minutes: int = 180,
     on_issue: ProgressFn = noop,
 ) -> list[Job]:
-    """SerpApi Google Jobs üzerinden son 3 günün İstanbul staj ilanlarını çeker."""
+    """SerpApi Google Türkiye araması (`tbs=qdr:d3`) üzerinden son 3 günün staj ilanlarını çeker."""
     global _last_run_at, _cooldown_until, _last_issue_notified_at, _daily_used, _last_diag
 
     key = _api_key()
@@ -200,20 +233,23 @@ def search(
 
     if _daily_used >= daily_limit:
         _last_diag = f"günlük tavan ({_daily_used}/{daily_limit})"
-        log.info("Google Jobs günlük kota tavanına ulaştı (%d/%d); yarın devam edecek.", _daily_used, daily_limit)
+        log.info("SerpApi günlük kota tavanına ulaştı (%d/%d); yarın devam edecek.", _daily_used, daily_limit)
         return []
 
     if _last_run_at and (now - _last_run_at) < (min_interval_minutes * 60):
-        log.debug("Google Jobs %d dk aralığı içinde; bu tur atlandı.", min_interval_minutes)
+        log.debug("SerpApi %d dk aralığı içinde; bu tur atlandı.", min_interval_minutes)
         return []
 
     query = _next_query(queries or DEFAULT_QUERIES)
+    tbs = "qdr:d" if days <= 1 else (f"qdr:d{days}" if days <= 6 else "qdr:w")
     params = {
-        "engine": "google_jobs",
+        "engine": "google",
+        "google_domain": "google.com.tr",
         "q": query,
-        "location": location,
-        "hl": "tr",
         "gl": "tr",
+        "hl": "tr",
+        "tbs": tbs,
+        "num": 20,
         "api_key": key,
     }
 
@@ -221,7 +257,7 @@ def search(
         r = client.get(SERPAPI_URL, params=params, timeout=25.0)
     except httpx.HTTPError as e:
         _last_diag = "bağlantı hatası"
-        log.warning("SerpApi Google Jobs bağlantı hatası: %s", e)
+        log.warning("SerpApi bağlantı hatası: %s", e)
         return []
 
     if r.status_code in (401, 403):
@@ -238,7 +274,7 @@ def search(
         log.warning("SerpApi aylık/hız kota sınırına ulaştı (429); 6 saat dinlenmeye alındı.")
         if now - _last_issue_notified_at >= 43200:
             _last_issue_notified_at = now
-            on_issue("⚠️ SerpApi Google Jobs aylık kota sınırına ulaştı; 6 saat sonra tekrar denenecek.")
+            on_issue("⚠️ SerpApi aylık kota sınırına ulaştı; 6 saat sonra tekrar denenecek.")
         return []
 
     if r.status_code >= 400:
@@ -263,9 +299,9 @@ def search(
             _last_run_at = now
             _daily_used += 1
             _last_diag = "200 (0 ilan)"
-            log.info("Google Jobs ('%s'): son %d günde eşleşen ilan yok.", query, days)
+            log.info("SerpApi Google TR ('%s'): son %d günde eşleşen ilan yok.", query, days)
             return []
-        _last_diag = f"API hatası: {err_msg[:40]}"
+        _last_diag = f"API hatası: {err_msg[:50]}"
         if "run out of searches" in err_msg.lower() or "limit" in err_msg.lower():
             _cooldown_until = now + 21600
         log.warning("SerpApi hata mesajı: %s", err_msg)
@@ -274,20 +310,20 @@ def search(
     _last_run_at = now
     _daily_used += 1
 
-    raw_jobs = data.get("jobs_results") or []
+    raw_results = data.get("organic_results") or []
     jobs: dict[str, Job] = {}
-    for item in raw_jobs:
-        job = _parse_job(item, max_days=days)
+    for item in raw_results:
+        job = _parse_organic(item, max_days=days)
         if job and job.id not in jobs:
             jobs[job.id] = job
 
-    _last_diag = f"200 ({len(jobs)} ilan / {len(raw_jobs)} sonuç)"
+    _last_diag = f"200 ({len(jobs)} ilan / {len(raw_results)} sonuç)"
     log.info(
-        "Google Jobs ('%s', bugün %d/%d): %d sonuçtan %d taze ilan ayrıştırıldı",
+        "SerpApi Google TR ('%s', bugün %d/%d): %d sonuçtan %d taze ilan ayrıştırıldı",
         query,
         _daily_used,
         daily_limit,
-        len(raw_jobs),
+        len(raw_results),
         len(jobs),
     )
     return list(jobs.values())

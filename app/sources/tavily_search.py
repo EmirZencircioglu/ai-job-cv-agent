@@ -313,18 +313,29 @@ def search(
 
     raw_results = data.get("results") or []
     jobs: dict[str, Job] = {}
+    non_job = 0
+    too_old = 0
     for item in raw_results:
+        url = urllib.parse.unquote(str(item.get("url") or "").strip())
+        if not (LINKEDIN_JOB_RE.search(url) or KARIYER_JOB_RE.search(url)):
+            non_job += 1
+            continue
         job = _parse_result(item, max_days=days)
-        if job and job.id not in jobs:
+        if not job:
+            too_old += 1
+            continue
+        if job.id not in jobs:
             jobs[job.id] = job
 
-    _last_diag = f"200 ({len(jobs)} ilan / {len(raw_results)} sonuç)"
+    _last_diag = f"200 ({len(jobs)} ilan / {len(raw_results)} sonuç; diger:{non_job}, eski:{too_old})"
     log.info(
-        "Tavily API ('%s', bugün %d/%d): %d sonuçtan %d taze ilan ayrıştırıldı",
+        "Tavily API ('%s', bugün %d/%d): %d sonuçtan %d taze ilan ayrıştırıldı (diğer=%d, eski=%d)",
         query,
         _daily_used,
         daily_limit,
         len(raw_results),
         len(jobs),
+        non_job,
+        too_old,
     )
     return list(jobs.values())

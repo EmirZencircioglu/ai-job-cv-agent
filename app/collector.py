@@ -178,8 +178,8 @@ def collect(on_issue: ProgressFn = noop) -> list[Job]:
         for job in mixed:
             was_fallback = False
             api_enriched = bool(job.extra.pop("_api_enriched", None))
-            if api_enriched and len(job.description or "") >= 120:
-                was_fallback = True  # Tavily / Google Jobs zaten zengin açıklama getirdi; 429/403 riskine girme
+            if api_enriched and len(job.description or "") >= 80:
+                was_fallback = True  # Tavily / SerpApi Google TR zaten özet getirdi; 429/403 riskine girme
             elif job.source == "Google Jobs":
                 was_fallback = True
             elif job.source == "LinkedIn" and linkedin.is_detail_cooling():

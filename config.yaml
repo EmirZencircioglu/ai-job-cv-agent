@@ -191,16 +191,16 @@ sources:
       - "site:linkedin.com/jobs/view Istanbul Hazine Treasury Portföy Bankacılık Risk Stajyer Intern"
       - "site:kariyer.net/is-ilani Istanbul Finans Yatırım Veri Analizi Stajyer"
   google_jobs:
-    enabled: true                  # SERPAPI_API_KEY tanımlıysa aktif (aylık 250 ücretsiz arama, kartsız)
-    location: "Istanbul,Turkey"    # SerpApi kanonik konum adı (locations.json doğrulamalı)
+    enabled: true                  # SERPAPI_API_KEY tanımlıysa aktif (aylık 250 ücretsiz Google TR araması, kartsız)
+    location: "Istanbul,Turkey"
     days: 3
     daily_limit: 7                 # Günde max 7 arama (~210/ay; 250 ücretsiz limiti korur)
-    min_interval_minutes: 180      # En fazla 3 saatte bir tüm platformları tarar
+    min_interval_minutes: 180      # En fazla 3 saatte bir Google Türkiye son 3 gün indeksini tarar
     queries:
-      - "finans stajyer istanbul"
-      - "data analyst intern istanbul"
-      - "yatırım portföy hazine stajyer istanbul"
-      - "bankacılık risk denetim stajyer istanbul"
+      - 'site:linkedin.com/jobs/view (finans OR finance OR yatırım OR investment) (stajyer OR intern) istanbul'
+      - 'site:linkedin.com/jobs/view ("veri analizi" OR "data analyst" OR "business intelligence" OR python) (stajyer OR intern) istanbul'
+      - 'site:linkedin.com/jobs/view (hazine OR treasury OR portföy OR portfolio OR bankacılık OR risk) (stajyer OR intern) istanbul'
+      - 'site:kariyer.net/is-ilani (finans OR yatırım OR portföy OR "veri analizi" OR hazine) stajyer istanbul'
   gmail:
     enabled: true                  # .env'de Gmail bilgileri yoksa otomatik atlanır
     lookback_days: 3

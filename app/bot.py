@@ -178,7 +178,7 @@ async def cmd_durum(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"🕐 Son tarama: {state.get('last_scan', 'henüz yapılmadı')}\n\n"
         f"🌐 <b>Bulut Arama API'leri</b>\n"
         f"• Tavily: {html.escape(tavily_search.usage_summary(tavily_lim))}\n"
-        f"• Google Jobs: {html.escape(google_jobs.usage_summary(gjobs_lim))}\n\n"
+        f"• SerpApi Google TR: {html.escape(google_jobs.usage_summary(gjobs_lim))}\n\n"
         f"📦 Toplam incelenen (son 1 hafta): {sum(st.values())}\n"
         f"📨 Bildirilen: {st.get('notified', 0)}  ·  ⏳ Bekleyen: {st.get('scored', 0)}\n"
         f"📉 Eşik altı: {st.get('below', 0)}  ·  ❌ Gizlenen: {st.get('skipped', 0)}"
