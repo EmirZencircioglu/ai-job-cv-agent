@@ -186,13 +186,13 @@ sources:
       - "tr.linkedin.com"
       - "kariyer.net"
     queries:
-      - "Istanbul Finans Finance Yatırım Investment Stajyer Intern"
-      - "Istanbul Veri Analizi Data Analyst Business Intelligence Stajyer Intern"
-      - "Istanbul Hazine Treasury Portföy Portfolio Bankacılık Stajyer Intern"
-      - "Istanbul Risk Denetim Audit Ekonomi Uzun Dönem Stajyer Intern"
+      - "site:linkedin.com/jobs/view Istanbul Finans Finance Yatırım Investment Stajyer Intern"
+      - "site:linkedin.com/jobs/view Istanbul Veri Analizi Data Analyst BI Python Stajyer Intern"
+      - "site:linkedin.com/jobs/view Istanbul Hazine Treasury Portföy Bankacılık Risk Stajyer Intern"
+      - "site:kariyer.net/is-ilani Istanbul Finans Yatırım Veri Analizi Stajyer"
   google_jobs:
     enabled: true                  # SERPAPI_API_KEY tanımlıysa aktif (aylık 250 ücretsiz arama, kartsız)
-    location: "Istanbul, Turkey"
+    location: "Istanbul,Turkey"    # SerpApi kanonik konum adı (locations.json doğrulamalı)
     days: 3
     daily_limit: 7                 # Günde max 7 arama (~210/ay; 250 ücretsiz limiti korur)
     min_interval_minutes: 180      # En fazla 3 saatte bir tüm platformları tarar

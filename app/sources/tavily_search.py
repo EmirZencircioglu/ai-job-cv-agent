@@ -39,10 +39,10 @@ OLD_TEXT_RE = re.compile(
 )
 
 DEFAULT_QUERIES = [
-    "Istanbul Finans Finance Yatırım Investment Stajyer Intern",
-    "Istanbul Veri Analizi Data Analyst Business Intelligence Stajyer Intern",
-    "Istanbul Hazine Treasury Portföy Portfolio Bankacılık Stajyer Intern",
-    "Istanbul Risk Denetim Audit Ekonomi Uzun Dönem Stajyer Intern",
+    "site:linkedin.com/jobs/view Istanbul Finans Finance Yatırım Investment Stajyer Intern",
+    "site:linkedin.com/jobs/view Istanbul Veri Analizi Data Analyst BI Python Stajyer Intern",
+    "site:linkedin.com/jobs/view Istanbul Hazine Treasury Portföy Bankacılık Risk Stajyer Intern",
+    "site:kariyer.net/is-ilani Istanbul Finans Yatırım Veri Analizi Stajyer",
 ]
 
 DEFAULT_DOMAINS = ["linkedin.com", "tr.linkedin.com", "kariyer.net"]

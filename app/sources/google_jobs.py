@@ -208,14 +208,12 @@ def search(
         return []
 
     query = _next_query(queries or DEFAULT_QUERIES)
-    chip = "date_posted:today" if days <= 1 else ("date_posted:3days" if days <= 3 else "date_posted:week")
     params = {
         "engine": "google_jobs",
         "q": query,
         "location": location,
         "hl": "tr",
         "gl": "tr",
-        "chips": chip,
         "api_key": key,
     }
 
@@ -244,8 +242,13 @@ def search(
         return []
 
     if r.status_code >= 400:
-        _last_diag = f"HTTP {r.status_code}"
-        log.warning("SerpApi beklenmeyen yanıt (%d): %s", r.status_code, r.text[:200])
+        err_detail = ""
+        try:
+            err_detail = str(r.json().get("error") or "")
+        except ValueError:
+            err_detail = r.text[:120]
+        _last_diag = f"HTTP {r.status_code}" + (f": {err_detail[:60]}" if err_detail else "")
+        log.warning("SerpApi beklenmeyen yanıt (%d): %s", r.status_code, err_detail or r.text[:200])
         return []
 
     try:
